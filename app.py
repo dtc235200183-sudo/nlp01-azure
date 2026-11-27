@@ -78,7 +78,12 @@ with tab2:
     up = st.file_uploader("Chọn file CSV có 1 cột chứa review", type="csv")
     if up is not None:
         df = pd.read_csv(up)
-        col = st.selectbox("Cột chứa nội dung review", df.columns)
+        # Tự chọn sẵn cột chữ có nội dung dài nhất (thường là cột review), người dùng vẫn đổi được
+        text_cols = [c for c in df.columns if not pd.api.types.is_numeric_dtype(df[c])]
+        default = (max(text_cols, key=lambda c: df[c].astype(str).str.len().mean())
+                   if text_cols else df.columns[0])
+        col = st.selectbox("Cột chứa nội dung review", df.columns,
+                           index=list(df.columns).index(default))
         texts = df[col].fillna("").astype(str)
         df["diem_tich_cuc"] = positive_score(pipe, texts).round(3)
         df["du_doan"] = (df["diem_tich_cuc"] >= 0.5).astype(int).map(LABEL_NAMES)
