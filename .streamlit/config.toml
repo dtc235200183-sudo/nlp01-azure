@@ -1,0 +1,6 @@
+[server]
+headless = true
+maxUploadSize = 20   # MB, giới hạn file CSV tải lên để không tràn RAM gói free
+
+[browser]
+gatherUsageStats = false

@@ -1,0 +1,12 @@
+# NLP-01 – Phân tích quan điểm review app nhà mạng (Python >= 3.10)
+# Sau khi chạy ổn, chạy: pip freeze > requirements.lock.txt  để ghi đúng phiên bản thực tế.
+pandas>=2.0
+numpy>=1.24
+matplotlib>=3.7
+tabulate>=0.9          # pandas.to_markdown() dùng cho file tóm tắt
+google-play-scraper>=1.2.7
+pyvi>=0.1.1            # tách từ tiếng Việt (BẮT BUỘC cho Bước 5)
+scikit-learn>=1.3      # Bước 6–7
+joblib>=1.3
+streamlit>=1.30        # demo: streamlit run app.py
+pytest>=8.0

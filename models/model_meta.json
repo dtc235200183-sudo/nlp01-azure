@@ -1,0 +1,18 @@
+{
+  "best_model": "Linear SVC",
+  "segmenter": "pyvi",
+  "labels": {
+    "0": "Tiêu cực",
+    "1": "Tích cực"
+  },
+  "use_negation": false,
+  "n_train": 7542,
+  "n_test": 1886,
+  "test_metrics": {
+    "test_accuracy": 0.8452,
+    "test_macro_f1": 0.8286,
+    "test_f1_tieu_cuc": 0.8819,
+    "test_f1_tich_cuc": 0.7754
+  },
+  "vocab_size": 112490
+}
