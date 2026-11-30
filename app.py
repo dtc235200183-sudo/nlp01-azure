@@ -91,6 +91,28 @@ def word_bars(df: pd.DataFrame) -> str:
     return "".join(rows)
 
 
+def bars_html(words, values, color: str) -> str:
+    """Thanh ngang cho danh sách từ khóa (dùng chung một màu)."""
+    top = max(max(values, default=0), 1e-9)
+    return "".join(
+        f"<div class='word'><span class='w'>{w.replace('_', ' ')}</span>"
+        f"<span class='bar' style='width:{max(4, int(v / top * 60))}%;background:{color}'></span>"
+        f"<span class='v'>{v:.2f}</span></div>" for w, v in zip(words, values))
+
+
+def keyword_impact(pipe, texts, k: int = 10):
+    """Cộng dồn đóng góp (TF-IDF × trọng số) của từng từ trên toàn bộ file.
+    Âm nhiều nhất = từ kéo khách về phía chê; dương nhiều nhất = từ kéo về phía khen."""
+    clean = pipe.named_steps["prep"].transform(list(texts))
+    vec, clf = pipe.named_steps["tfidf"], pipe.named_steps["clf"]
+    w = clf.coef_[0] if hasattr(clf, "coef_") else clf.feature_log_prob_[1] - clf.feature_log_prob_[0]
+    total = np.asarray(vec.transform(clean).multiply(w).sum(axis=0)).ravel()
+    names = vec.get_feature_names_out()
+    neg = [(names[i], -total[i]) for i in np.argsort(total)[:k] if total[i] < 0]
+    pos = [(names[i], total[i]) for i in np.argsort(total)[::-1][:k] if total[i] > 0]
+    return neg, pos
+
+
 if not BEST_MODEL_FILE.exists():
     st.error("Chưa có mô hình. Hãy chạy: python src/step6_train.py")
     st.stop()
@@ -111,7 +133,7 @@ with st.sidebar:
     st.divider()
     st.markdown("**📖 Cách dùng**")
     st.caption("1. Tab *Một review*: nhập câu hoặc bấm câu mẫu → **Phân tích**.\n\n"
-               "2. Tab *Nhiều review*: tải file CSV → xem thống kê → tải kết quả.")
+               "2. Tab *Nhiều review*: tải file CSV → xem tổng quan, từ khóa nổi bật, thống kê theo nhóm → tải kết quả.")
     st.divider()
     st.caption("Nhóm: Tráng Văn Đạt · Lường Thị Nga · Sùng A Chính · Heuangsombat Koymany\n\n"
                "Học phần Điện toán đám mây · ICTU")
@@ -140,6 +162,8 @@ SAMPLES = {
 }
 if "review" not in st.session_state:
     st.session_state["review"] = SAMPLES["😡 Câu chê"]
+if "history" not in st.session_state:
+    st.session_state["history"] = []  # lịch sử phân tích trong phiên làm việc hiện tại
 
 
 def use_sample(text: str):
@@ -150,7 +174,7 @@ with tab1:
     st.caption("Thử nhanh với câu mẫu:")
     cols = st.columns(len(SAMPLES))
     for c, (name, text) in zip(cols, SAMPLES.items()):
-        c.button(name, on_click=use_sample, args=(text,), use_container_width=True)
+        c.button(name, on_click=use_sample, args=(text,), width="stretch")
 
     txt = st.text_area("Nội dung review", key="review", height=110,
                        placeholder="Ví dụ: mạng chập chờn, nạp tiền xong không thấy cộng…")
@@ -174,6 +198,25 @@ with tab1:
             st.markdown("**Từ ảnh hưởng nhiều nhất**")
             st.caption("🟩 kéo về Tích cực · 🟥 kéo về Tiêu cực")
             st.markdown(word_bars(explain(pipe, txt)), unsafe_allow_html=True)
+        st.session_state["history"].insert(0, {
+            "Thời gian": pd.Timestamp.now(tz="Asia/Ho_Chi_Minh").strftime("%H:%M:%S"),
+            "Review": txt.strip(), "Kết quả": LABEL_NAMES[lab], "Điểm tích cực": round(p, 3)})
+        st.session_state["history"] = st.session_state["history"][:20]
+
+    hist = st.session_state["history"]
+    if hist:
+        st.markdown("---")
+        h1, h2 = st.columns([4, 1])
+        h1.markdown(f"**🕘 Lịch sử phân tích trong phiên** ({len(hist)} câu)")
+        if h2.button("Xóa lịch sử", width="stretch"):
+            st.session_state["history"] = []
+            st.rerun()
+        hdf = pd.DataFrame(hist)
+        n_pos_h = int((hdf["Kết quả"] == LABEL_NAMES[1]).sum())
+        st.caption(f"😊 {n_pos_h} tích cực · 😡 {len(hdf) - n_pos_h} tiêu cực")
+        st.dataframe(hdf, width="stretch", hide_index=True, column_config={
+            "Điểm tích cực": st.column_config.ProgressColumn(
+                "Điểm tích cực", min_value=0.0, max_value=1.0, format="%.2f")})
 
 # ----------------------------------------------------------------------------- tab 2
 with tab2:
@@ -200,21 +243,64 @@ with tab2:
         m2.metric("😡 Tiêu cực", f"{n_neg:,}", f"{n_neg / max(n, 1):.0%}", delta_color="off")
         m3.metric("😊 Tích cực", f"{n_pos:,}", f"{n_pos / max(n, 1):.0%}", delta_color="off")
 
-        chart = pd.DataFrame({"Số review": [n_neg, n_pos]}, index=[LABEL_NAMES[0], LABEL_NAMES[1]])
-        st.bar_chart(chart, horizontal=True, height=180)
+        t_over, t_kw, t_grp, t_data = st.tabs(
+            ["📊 Tổng quan", "🔑 Từ khóa nổi bật", "🗂️ Theo nhóm / thời gian", "📋 Dữ liệu"])
 
-        show = st.radio("Hiển thị", ["Tất cả", LABEL_NAMES[0], LABEL_NAMES[1]], horizontal=True)
-        view = df if show == "Tất cả" else df[df.du_doan == show]
-        st.dataframe(
-            view[[col, "du_doan", "diem_tich_cuc"]].head(300),
-            use_container_width=True, hide_index=True,
-            column_config={
-                col: st.column_config.TextColumn("Nội dung review", width="large"),
-                "du_doan": st.column_config.TextColumn("Dự đoán"),
-                "diem_tich_cuc": st.column_config.ProgressColumn(
-                    "Điểm tích cực", min_value=0.0, max_value=1.0, format="%.2f"),
-            },
-        )
+        with t_over:
+            chart = pd.DataFrame({"Số review": [n_neg, n_pos]}, index=[LABEL_NAMES[0], LABEL_NAMES[1]])
+            st.bar_chart(chart, horizontal=True, height=180, color=TEAL)
+            bins = pd.cut(df["diem_tich_cuc"], bins=[0, .2, .4, .6, .8, 1.0], include_lowest=True,
+                          labels=["0–0,2", "0,2–0,4", "0,4–0,6", "0,6–0,8", "0,8–1"])
+            st.markdown("**Phân bố điểm tích cực**")
+            st.caption("Cột ở giữa (0,4–0,6) là các review mô hình phân vân, nên đọc lại bằng mắt.")
+            st.bar_chart(bins.value_counts(sort=False).rename("Số review"), height=220, color=NAVY)
+
+        with t_kw:
+            st.caption("Cộng dồn ảnh hưởng của từng từ trên toàn bộ file: cho biết khách chê vì điều gì, khen vì điều gì.")
+            neg_kw, pos_kw = keyword_impact(pipe, texts)
+            k1, k2 = st.columns(2, gap="large")
+            with k1:
+                st.markdown("**😡 Từ khóa khiến khách chê**")
+                st.markdown(bars_html([w for w, _ in neg_kw], [v for _, v in neg_kw], RED)
+                            or "<p>Không có.</p>", unsafe_allow_html=True)
+            with k2:
+                st.markdown("**😊 Từ khóa khiến khách khen**")
+                st.markdown(bars_html([w for w, _ in pos_kw], [v for _, v in pos_kw], GREEN)
+                            or "<p>Không có.</p>", unsafe_allow_html=True)
+
+        with t_grp:
+            base = [c for c in df.columns if c not in (col, "du_doan", "diem_tich_cuc")]
+            group_cols = [c for c in base if 2 <= df[c].nunique() <= 15]
+            date_cols = [c for c in base if any(key in c.lower() for key in ("ngay", "date", "time", "thoi_gian"))]
+            order = [LABEL_NAMES[0], LABEL_NAMES[1]]
+            if group_cols:
+                gcol = st.selectbox("Thống kê theo cột", group_cols,
+                                    index=next((i for i, c in enumerate(group_cols)
+                                                if any(key in c.lower() for key in ("app", "ung_dung", "sao"))), 0))
+                ct = pd.crosstab(df[gcol].astype(str), df["du_doan"]).reindex(columns=order, fill_value=0)
+                st.bar_chart(ct, color=[RED, GREEN], height=300)
+            if date_cols:
+                dates = pd.to_datetime(df[date_cols[0]], errors="coerce")
+                if dates.notna().mean() > 0.5:
+                    st.markdown(f"**Số review theo ngày** (cột `{date_cols[0]}`)")
+                    ct_d = pd.crosstab(dates.dt.date, df["du_doan"]).reindex(columns=order, fill_value=0)
+                    st.line_chart(ct_d, color=[RED, GREEN], height=260)
+            if not group_cols and not date_cols:
+                st.info("File chưa có cột phân nhóm (ví dụ tên ứng dụng, số sao) hoặc cột ngày để thống kê thêm.")
+
+        with t_data:
+            show = st.radio("Hiển thị", ["Tất cả", LABEL_NAMES[0], LABEL_NAMES[1]], horizontal=True)
+            view = df if show == "Tất cả" else df[df.du_doan == show]
+            st.dataframe(
+                view[[col, "du_doan", "diem_tich_cuc"]].head(300),
+                width="stretch", hide_index=True,
+                column_config={
+                    col: st.column_config.TextColumn("Nội dung review", width="large"),
+                    "du_doan": st.column_config.TextColumn("Dự đoán"),
+                    "diem_tich_cuc": st.column_config.ProgressColumn(
+                        "Điểm tích cực", min_value=0.0, max_value=1.0, format="%.2f"),
+                },
+            )
         st.download_button("⬇️ Tải kết quả (CSV)", df.to_csv(index=False).encode("utf-8-sig"),
                            "ket_qua_du_doan.csv", "text/csv", type="primary")
 
