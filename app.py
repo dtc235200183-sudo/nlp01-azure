@@ -8,6 +8,8 @@ Ba tab:
   2) Nhiều review -> tải CSV, dự đoán hàng loạt, thống kê, lọc kết quả, tải file kết quả.
   3) Giới thiệu   -> mô hình, quy trình xử lý, hạ tầng cloud.
 """
+import csv
+import io
 import json
 import sys
 from pathlib import Path
@@ -98,6 +100,25 @@ def bars_html(words, values, color: str) -> str:
         f"<div class='word'><span class='w'>{w.replace('_', ' ')}</span>"
         f"<span class='bar' style='width:{max(4, int(v / top * 60))}%;background:{color}'></span>"
         f"<span class='v'>{v:.2f}</span></div>" for w, v in zip(words, values))
+
+
+def read_csv_any(up) -> pd.DataFrame:
+    """Đọc CSV từ nhiều nguồn: thử UTF-8 trước, rồi bảng mã Windows tiếng Việt (CSV của Excel);
+    đoán dấu phân cách trong số , ; tab | (mặc định là dấu phẩy)."""
+    raw = up.getvalue()
+    for enc in ("utf-8-sig", "cp1258", "cp1252"):
+        try:
+            text = raw.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    else:
+        raise ValueError("không nhận ra bảng mã của file")
+    try:
+        sep = csv.Sniffer().sniff(text[:5000], delimiters=",;\t|").delimiter
+    except csv.Error:  # file chỉ có 1 cột -> không có dấu phân cách
+        sep = ","
+    return pd.read_csv(io.StringIO(text), sep=sep)
 
 
 def keyword_impact(pipe, texts, k: int = 10):
@@ -220,17 +241,40 @@ with tab1:
 
 # ----------------------------------------------------------------------------- tab 2
 with tab2:
-    up = st.file_uploader("Chọn file CSV có cột chứa nội dung review", type="csv")
-    if up is None:
-        st.info("Tải lên file CSV (mã hóa UTF-8). Ứng dụng tự chọn cột có nội dung chữ dài nhất làm cột review.")
+    mode = st.radio("Nguồn dữ liệu", ["📁 Tải file CSV", "📋 Dán bình luận"], horizontal=True,
+                    help="Dán bình luận: copy bình luận từ Google Play, Facebook, Shopee… mỗi dòng một bình luận.")
+    df, col = None, None
+    if mode == "📁 Tải file CSV":
+        st.session_state.pop("pasted_df", None)
+        up = st.file_uploader("Chọn file CSV có cột chứa nội dung review", type="csv")
+        if up is None:
+            st.info("Tải lên file CSV. Ứng dụng tự nhận mã hóa (UTF-8 hoặc CSV của Excel) và dấu phân cách, "
+                    "rồi tự chọn cột có nội dung chữ dài nhất làm cột review.")
+        else:
+            try:
+                df = read_csv_any(up)
+            except Exception as e:  # file hỏng hoặc không phải CSV
+                st.error(f"Không đọc được file: {e}. Hãy lưu lại bằng Excel → Save As → **CSV UTF-8**.")
+            if df is not None and len(df.columns) > 0:
+                # Tự chọn sẵn cột chữ có nội dung dài nhất (thường là cột review), người dùng vẫn đổi được
+                text_cols = [c for c in df.columns if not pd.api.types.is_numeric_dtype(df[c])]
+                default = (max(text_cols, key=lambda c: df[c].astype(str).str.len().mean())
+                           if text_cols else df.columns[0])
+                col = st.selectbox("Cột chứa nội dung review", df.columns,
+                                   index=list(df.columns).index(default))
     else:
-        df = pd.read_csv(up)
-        # Tự chọn sẵn cột chữ có nội dung dài nhất (thường là cột review), người dùng vẫn đổi được
-        text_cols = [c for c in df.columns if not pd.api.types.is_numeric_dtype(df[c])]
-        default = (max(text_cols, key=lambda c: df[c].astype(str).str.len().mean())
-                   if text_cols else df.columns[0])
-        col = st.selectbox("Cột chứa nội dung review", df.columns,
-                           index=list(df.columns).index(default))
+        pasted = st.text_area("Dán bình luận vào đây (mỗi dòng một bình luận)", height=200,
+                              placeholder="Mạng chập chờn cả tuần nay\nNạp thẻ nhanh, app dễ dùng\n…")
+        if st.button("🔍 Phân tích các bình luận", type="primary"):
+            lines = [ln.strip() for ln in pasted.splitlines() if ln.strip()]
+            if lines:
+                st.session_state["pasted_df"] = pd.DataFrame({"Noi_dung": lines})
+            else:
+                st.warning("Chưa có bình luận nào.")
+        if "pasted_df" in st.session_state:
+            df, col = st.session_state["pasted_df"].copy(), "Noi_dung"
+
+    if df is not None and col is not None and len(df) > 0:
         texts = df[col].fillna("").astype(str)
         df["diem_tich_cuc"] = positive_score(pipe, texts).round(3)
         df["du_doan"] = (df["diem_tich_cuc"] >= 0.5).astype(int).map(LABEL_NAMES)
